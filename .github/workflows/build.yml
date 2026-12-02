@@ -1,0 +1,59 @@
+name: Build APK
+on: [push, workflow_dispatch]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.14.3' }
+      # Same permanent Svaga key as Svaga Archive (repository secrets SVAGA_*), so builds install over each other.
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.SVAGA_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.SVAGA_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SVAGA_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.SVAGA_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "::warning::Secrets SVAGA_* are not set: the APK is signed with a temporary key and will not install over other builds."
+            exit 0
+          fi
+          DIR="$RUNNER_TEMP/svaga-keys"
+          mkdir -p "$DIR"
+          echo "$KEYSTORE_B64" | base64 -d > "$DIR/svaga.jks"
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$DIR/svaga.jks" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > "$DIR/keystore.properties"
+          echo "SVAGA_KEYS=$DIR" >> "$GITHUB_ENV"
+      # GitHub and RuStore get APKs; one key for both
+      - run: gradle :app:assembleGithubRelease :app:assembleRustoreRelease --no-daemon --console=plain
+      - name: Collect files
+        run: |
+          mkdir -p out
+          cp app/build/outputs/apk/github/release/*.apk out/SvagaVault.apk
+          cp app/build/outputs/apk/rustore/release/*.apk out/SvagaVault-rustore.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: svaga-vault
+          path: out/*
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -o 'versionName = "[^"]*"' app/build.gradle.kts | cut -d'"' -f2)
+          CODE=$(grep -o 'versionCode = [0-9]*' app/build.gradle.kts | grep -o '[0-9]*')
+          TAG="v$VERSION"
+          NOTES="Svaga Vault $VERSION"
+          [ -f CHANGELOG.md ] && NOTES="$(awk '/^## /{n++} n==1' CHANGELOG.md | sed -E 's/ \((сборка|build) [0-9]+\)//')"
+          NOTES="$(printf '%s\n\n<!-- vc:%s -->' "$NOTES" "$CODE")"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
+          gh release create "$TAG" out/* --title "Svaga Vault $VERSION" --notes "$NOTES" --latest
+          # only the current release stays on GitHub
+          gh release list --limit 200 --json tagName -q '.[].tagName' | grep -vxF "$TAG" | while read -r old; do
+            gh release delete "$old" --yes --cleanup-tag || true
+          done
