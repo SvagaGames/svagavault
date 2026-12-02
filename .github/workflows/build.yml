@@ -20,7 +20,11 @@ jobs:
           KEY_PASSWORD: ${{ secrets.SVAGA_KEY_PASSWORD }}
         run: |
           if [ -z "$KEYSTORE_B64" ]; then
-            echo "::warning::Secrets SVAGA_* are not set: the APK is signed with a temporary key and will not install over other builds."
+            if [ "$GITHUB_REF" = "refs/heads/main" ]; then
+              echo "::error::Secrets SVAGA_* are not set: a release must be signed with the permanent Svaga key. Run api/github-key.sh for this repository."
+              exit 1
+            fi
+            echo "::warning::Secrets SVAGA_* are not set: this test build is signed with a temporary key."
             exit 0
           fi
           DIR="$RUNNER_TEMP/svaga-keys"
